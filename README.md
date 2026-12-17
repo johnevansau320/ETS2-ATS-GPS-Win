@@ -189,4 +189,6 @@ The app looks for a newer release on GitHub about 20 seconds after it starts and
 
 ## Support
 
+Questions, problems or ideas? Use the [contact form](https://johnevansau.com/#contact) and I'll reply by email.
+
 These apps are free and stay free. If they've made your hauls better and you'd like to say thanks, you can [buy me a coffee](https://buymeacoffee.com/johnevansau320). More apps and mods: [johnevansau.com](https://johnevansau.com).
