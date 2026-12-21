@@ -192,7 +192,7 @@ public static class Telemetry
 /// <summary>Polls the TruckSim GPS telemetry server (default http://127.0.0.1:31377/api/ets2/telemetry) several times a second.</summary>
 public sealed class TelemetryClient : IDisposable
 {
-    readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
+    readonly HttpClient http = TsGpsDevice.Apply(new HttpClient { Timeout = TimeSpan.FromSeconds(2) });
     readonly CancellationTokenSource stop = new();
     public Func<string> Host { get; set; } = () => "127.0.0.1";
     public event Action<TruckState>? State;
@@ -213,7 +213,8 @@ public sealed class TelemetryClient : IDisposable
                 else
                 {
                     string h = host.Contains(':') ? host : host + ":31377";
-                    string json = await http.GetStringAsync($"http://{h}/api/ets2/telemetry", stop.Token);
+                    using var resp = await http.GetAsync($"http://{h}/api/ets2/telemetry", stop.Token);
+                    string json = await TsGpsDevice.ReadAsync(resp, stop.Token);
                     var st = Telemetry.Parse(json);
                     failures = 0;
                     State?.Invoke(st);
@@ -222,7 +223,8 @@ public sealed class TelemetryClient : IDisposable
             catch (Exception e) when (!stop.IsCancellationRequested)
             {
                 failures++;
-                Status?.Invoke($"No telemetry server ({e.GetType().Name}) - is the TruckSim GPS server running? Retrying");
+                Status?.Invoke(e is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden } ? e.Message
+                    : $"No telemetry server ({e.GetType().Name}) - is the TruckSim GPS server running? Retrying");
                 delay = failures < 5 ? 700 : 2000;
             }
             try { await Task.Delay(delay, stop.Token); } catch { return; }

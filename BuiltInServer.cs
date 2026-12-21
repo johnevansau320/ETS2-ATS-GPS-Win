@@ -17,7 +17,7 @@ public sealed class BuiltInServer : IDisposable
     readonly Voice voice;
     TcpListener? listener;
     readonly CancellationTokenSource stop = new();
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(1.5) };
+    static readonly HttpClient Http = TsGpsDevice.Apply(new HttpClient { Timeout = TimeSpan.FromSeconds(1.5) });
     volatile string lanesJson = "{\"lanes\":null,\"caption\":\"\"}";
     long lanesAt;
     public string? Problem { get; private set; }
@@ -198,7 +198,8 @@ public sealed class BuiltInServer : IDisposable
                         try
                         {
                             string host = cfg.TelemetryHost.Contains(':') ? cfg.TelemetryHost : cfg.TelemetryHost + ":31377";
-                            var data = await Http.GetByteArrayAsync($"http://{host}/api/ets2/telemetry");
+                            using var resp = await Http.GetAsync($"http://{host}/api/ets2/telemetry");
+                            var data = Encoding.UTF8.GetBytes(await TsGpsDevice.ReadAsync(resp));
                             await Reply(s, 200, "application/json", data);
                         }
                         catch (Exception e) { await Reply(s, 502, "application/json", Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = e.Message }))); }

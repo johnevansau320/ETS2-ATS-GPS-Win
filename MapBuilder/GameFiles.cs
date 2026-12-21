@@ -17,7 +17,7 @@ public static class GameFiles
     };
 
     public static string ServerUrl = "http://127.0.0.1:31377";
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3) };
+    static readonly HttpClient Http = TsGpsDevice.Apply(new HttpClient { Timeout = TimeSpan.FromSeconds(3) });
 
     public static string? DocumentsDir()
     {
@@ -70,35 +70,69 @@ public static class GameFiles
         throw new InvalidOperationException($"Could not find {Games.Current.Name} (looked in the Steam libraries).");
     }
 
-    static JsonElement HttpJson(string path) =>
-        JsonDocument.Parse(Http.GetStringAsync(ServerUrl + path).GetAwaiter().GetResult()).RootElement.Clone();
+    static JsonElement HttpJson(string path, string? profileKeys = null)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, ServerUrl + path);
+        if (profileKeys != null) req.Headers.Add("X-TSGPS-Profile-Keys", profileKeys);
+        using var r = Http.SendAsync(req).GetAwaiter().GetResult();
+        return JsonDocument.Parse(TsGpsDevice.ReadAsync(r).GetAwaiter().GetResult()).RootElement.Clone();
+    }
 
     static string Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.ValueKind == JsonValueKind.Number ? v.GetRawText() : "") : "";
 
-    /// <summary>Mods from the TruckSim GPS server, lowest priority first (= mount order), or null when the server is not reachable.</summary>
+    /// <summary>
+    /// Mods from the TruckSim GPS server, lowest priority first (= mount order), or null when the server is not reachable.
+    /// PC Telemetry 2.1 lists the profiles and reads named profile.sii values; the profile the game wrote last is the one in use.
+    /// </summary>
     public static List<ModPackage>? ActiveModPackages(Action<string> log)
     {
         try
         {
-            var st = HttpJson("/api/game/state?game=" + Games.Current.Id);
-            JsonElement prof = default; bool have = false;
-            if (st.TryGetProperty("activeProfile", out var ap) && ap.ValueKind == JsonValueKind.Object) { prof = ap; have = true; log("  active profile: " + Str(ap, "name")); }
-            if (!have)
-            {
-                var profs = HttpJson("/api/game/profiles?game=" + Games.Current.Id);
-                if (!profs.TryGetProperty("profiles", out var arr) || arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() == 0) return null;
-                prof = arr[0];
-                log("  game not running; using first profile " + Str(prof, "name"));
-            }
-            var mods = HttpJson($"/api/game/profile-mods?game={Games.Current.Id}&id={Uri.EscapeDataString(Str(prof, "id"))}&type={Uri.EscapeDataString(Str(prof, "type"))}");
+            string game = Games.Current.Id;
+            var profs = HttpJson("/api/game/profiles?game=" + game);
+            if (!profs.TryGetProperty("profiles", out var arr) || arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() == 0) return null;
+            JsonElement prof = arr.EnumerateArray().OrderByDescending(p => p.TryGetProperty("profileSiiWritten", out var w) && w.ValueKind == JsonValueKind.Number ? w.GetDouble() : 0).First();
+            log("  profile: " + Str(prof, "name"));
+            var vals = HttpJson($"/api/game/profile?game={game}&id={Uri.EscapeDataString(Str(prof, "id"))}&type={Uri.EscapeDataString(Str(prof, "type"))}", "user_profile.active_mods");
+            if (Str(vals, "error").Length > 0) { log("  could not read the profile: " + Str(vals, "error")); return null; }
             var list = new List<ModPackage>();
-            if (mods.TryGetProperty("mods", out var ms) && ms.ValueKind == JsonValueKind.Array)
-                foreach (var m in ms.EnumerateArray()) list.Add(new ModPackage(Str(m, "package"), Str(m, "workshopId"), Str(m, "displayName")));
-            list.Reverse();
-            return list;
+            if (vals.TryGetProperty("values", out var v) && v.ValueKind == JsonValueKind.Object
+                && v.TryGetProperty("user_profile.active_mods", out var ms) && ms.ValueKind == JsonValueKind.Array)
+                foreach (var m in ms.EnumerateArray())
+                    if (m.ValueKind == JsonValueKind.String && ParseActiveMod(m.GetString() ?? "") is { } pkg) list.Add(pkg);
+            return list;   // profile.sii lists active_mods lowest priority first
         }
         catch (Exception e) { log($"  TruckSim GPS server not reachable ({e.Message})"); return null; }
+    }
+
+    /// <summary>One profile.sii active_mods value, e.g. <c>"mod_workshop_package.00000000E2BA508A|Name"</c> or <c>"my_mod|Name"</c>.</summary>
+    public static ModPackage? ParseActiveMod(string raw)
+    {
+        string s = raw.Trim();
+        if (s.Length >= 2 && s[0] == '"' && s[^1] == '"') s = s[1..^1];
+        s = UnescapeSii(s);
+        int bar = s.IndexOf('|');
+        string pkg = bar >= 0 ? s[..bar] : s, name = bar >= 0 ? s[(bar + 1)..] : s;
+        if (pkg.Length == 0) return null;
+        const string Ws = "mod_workshop_package.";
+        if (pkg.StartsWith(Ws, StringComparison.Ordinal))
+            return ulong.TryParse(pkg[Ws.Length..], System.Globalization.NumberStyles.HexNumber, null, out ulong wid) ? new ModPackage("", wid.ToString(), name) : null;
+        return new ModPackage(pkg, "", name);
+    }
+
+    /// <summary>SII strings write bytes outside plain ASCII as \xNN (UTF-8) and escape \" and \\.</summary>
+    static string UnescapeSii(string s)
+    {
+        if (!s.Contains('\\')) return s;
+        var bytes = new List<byte>();
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (s[i] == '\\' && i + 3 < s.Length && s[i + 1] == 'x' && byte.TryParse(s.AsSpan(i + 2, 2), System.Globalization.NumberStyles.HexNumber, null, out byte b)) { bytes.Add(b); i += 3; }
+            else if (s[i] == '\\' && i + 1 < s.Length && (s[i + 1] == '"' || s[i + 1] == '\\')) { bytes.Add((byte)s[i + 1]); i++; }
+            else bytes.AddRange(System.Text.Encoding.UTF8.GetBytes(s[i].ToString()));
+        }
+        return System.Text.Encoding.UTF8.GetString(bytes.ToArray());
     }
 
     static string GameVersion(FileSystem fs)
