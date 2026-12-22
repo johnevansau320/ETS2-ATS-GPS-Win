@@ -49,6 +49,11 @@ and port, distance scale. `Save + rebuild map` forces a new map build.
 
 Command line (testing): `--config file.json`, `--zoom <0.35..10>`, `--plan "Start|Stop|Destination"` (+ `--plan-save`, `--plan-dialog`, `--trips-dialog`, `--trips-export file`, `--trips-import file`), `--goto <city>`, `--trip`, `--build-map out.bin` (builds a map file and exits).
 
+## New in 1.13.1
+
+* **Works with TruckSim GPS PC Telemetry 2.1**: since 2.1 the telemetry server only answers apps that say who they are, so the GPS stopped receiving the truck's position. The app now sends its own device name, *ETS2-ATS GPS (Windows)*, and appears in PC Telemetry's device list as a *Manual* connection. You can remove it there; if you do, the app says so. No pairing is needed.
+* **Map building** reads your active mods from the game profile in the new way 2.1 provides, so the map is built from the right mods again.
+
 ## New in 1.13.0
 
 * **Push to talk for voice control**: Settings > Voice control can listen only while a button is held, so background noise and the game's sound cannot set off commands. Pick a keyboard key, a mouse side button, or a button on your steering wheel, joystick or button box with *Set button*. Hold it, say the command (no wake word needed), then let go. The game still sees the button, so choose one it does not use.
